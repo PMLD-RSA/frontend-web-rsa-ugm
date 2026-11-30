@@ -1,26 +1,30 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
 import {
   LuDownload as Download,
   LuEye as Eye,
+  LuPencil as Pencil,
   LuPlus as Plus,
   LuRefreshCw as RefreshCw,
+  LuSettings as BreadcrumbIcon,
   LuSearch as Search,
   LuSlidersHorizontal as SlidersHorizontal,
+  LuTrash2 as Trash2,
   LuX as X,
 } from "react-icons/lu";
 import { downloadCsv } from "@/lib/downloadCsv";
 import { NotificationPopover } from "@/components/dashboard/NotificationPopover";
-import { useAuthStore } from "@/stores/authStore";
-import type { ApiResponse, User } from "@/types";
+import { isAdmin, useAuthStore } from "@/stores/authStore";
+import type { ApiResponse, User, UserRole } from "@/types";
 import styles from "./users.module.css";
 
 export default function UsersPage() {
   const currentUser = useAuthStore((state) => state.user);
+  const canManageUsers = isAdmin(currentUser);
   const [users, setUsers] = useState<User[]>([]);
-  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const [state, setState] = useState<"loading" | "ready" | "forbidden" | "error">("loading");
   const [query, setQuery] = useState("");
   const [role, setRole] = useState("");
   const [filterOpen, setFilterOpen] = useState(false);
@@ -29,9 +33,30 @@ export default function UsersPage() {
   const [updated, setUpdated] = useState<Date | null>(null);
   const [detail, setDetail] = useState<User | null>(null);
 
+  // CRUD Modal States
+  const [createOpen, setCreateOpen] = useState(false);
+  const [editingUser, setEditingUser] = useState<User | null>(null);
+  const [deletingUser, setDeletingUser] = useState<User | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState("");
+
+  // Form fields
+  const [newUsername, setNewUsername] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [newRole, setNewRole] = useState<UserRole>("operator");
+
+  const [editRole, setEditRole] = useState<UserRole>("operator");
+  const [editActive, setEditActive] = useState(true);
+  const [editPassword, setEditPassword] = useState("");
+
   async function loadUsers(signal?: AbortSignal) {
     try {
       const response = await fetch("/api/users", { signal });
+      if (response.status === 403) {
+        setUsers([]);
+        setState("forbidden");
+        return;
+      }
       const result: ApiResponse<User[]> = await response.json();
       if (!response.ok || !result.success || !Array.isArray(result.data)) {
         throw new Error();
@@ -51,6 +76,13 @@ export default function UsersPage() {
     async function fetchUsers() {
       try {
         const response = await fetch("/api/users", { signal: controller.signal });
+        if (response.status === 403) {
+          if (!ignore) {
+            setUsers([]);
+            setState("forbidden");
+          }
+          return;
+        }
         const result: ApiResponse<User[]> = await response.json();
         if (!ignore) {
           if (!response.ok || !result.success || !Array.isArray(result.data)) {
@@ -73,6 +105,138 @@ export default function UsersPage() {
     };
   }, []);
 
+  useEffect(() => {
+    const anyModalOpen = Boolean(detail || createOpen || editingUser || deletingUser);
+    if (!anyModalOpen) return;
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape" || submitting) return;
+      if (deletingUser) setDeletingUser(null);
+      else if (editingUser) setEditingUser(null);
+      else if (createOpen) setCreateOpen(false);
+      else if (detail) setDetail(null);
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [detail, createOpen, editingUser, deletingUser, submitting]);
+
+  function openCreateModal() {
+    setNewUsername("");
+    setNewPassword("");
+    setNewRole("operator");
+    setFormError("");
+    setCreateOpen(true);
+  }
+
+  function openEditModal(user: User) {
+    setEditingUser(user);
+    setEditRole(user.role);
+    setEditActive(user.isActive);
+    setEditPassword("");
+    setFormError("");
+  }
+
+  function openDeleteModal(user: User) {
+    setDeletingUser(user);
+    setFormError("");
+  }
+
+  async function handleCreateUser(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const trimmedUsername = newUsername.trim();
+    if (trimmedUsername.length < 3) {
+      setFormError("Username must be at least 3 characters.");
+      return;
+    }
+    if (newPassword.length < 6) {
+      setFormError("Password must be at least 6 characters.");
+      return;
+    }
+
+    setSubmitting(true);
+    setFormError("");
+    try {
+      const response = await fetch("/api/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: trimmedUsername,
+          password: newPassword,
+          role: newRole,
+        }),
+      });
+      const result: ApiResponse<User> = await response.json();
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || "Failed to create user.");
+      }
+      setCreateOpen(false);
+      await loadUsers();
+    } catch (err: unknown) {
+      setFormError(err instanceof Error ? err.message : "Failed to create user.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleUpdateUser(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editingUser) return;
+
+    const payload: { role: UserRole; isActive: boolean; password?: string } = {
+      role: editRole,
+      isActive: editActive,
+    };
+    if (editPassword.trim()) {
+      if (editPassword.trim().length < 6) {
+        setFormError("New password must be at least 6 characters.");
+        return;
+      }
+      payload.password = editPassword.trim();
+    }
+
+    setSubmitting(true);
+    setFormError("");
+    try {
+      const response = await fetch(`/api/users/${encodeURIComponent(editingUser.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const result: ApiResponse<User> = await response.json();
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || "Failed to update user.");
+      }
+      setEditingUser(null);
+      await loadUsers();
+    } catch (err: unknown) {
+      setFormError(err instanceof Error ? err.message : "Failed to update user.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleDeleteUser() {
+    if (!deletingUser) return;
+    setSubmitting(true);
+    setFormError("");
+    try {
+      const response = await fetch(`/api/users/${encodeURIComponent(deletingUser.id)}`, {
+        method: "DELETE",
+      });
+      const result: ApiResponse<unknown> = await response.json();
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || "Failed to delete user.");
+      }
+      setDeletingUser(null);
+      await loadUsers();
+    } catch (err: unknown) {
+      setFormError(err instanceof Error ? err.message : "Failed to delete user.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   const filtered = useMemo(
     () =>
       users.filter(
@@ -92,7 +256,7 @@ export default function UsersPage() {
 
   function download() {
     downloadCsv("users.csv", [
-      ["No", "Username", "Role", "Status", "Tanggal dibuat"],
+      ["No", "Username", "Role", "Status", "Date created"],
       ...users.map((user, idx) => [
         idx + 1,
         user.username,
@@ -123,9 +287,9 @@ export default function UsersPage() {
       </header>
 
       {/* Consistent Breadcrumb */}
-      <div className={styles.breadcrumb}>
+      <div className={`${styles.breadcrumb} app-breadcrumb`}>
         <span>
-          <Link href="/">Dashboard</Link> &gt; Users
+          <BreadcrumbIcon size={16} aria-hidden="true" /><Link href="/">Dashboard</Link> &gt; Users
         </span>
         <span>
           {updated &&
@@ -150,11 +314,11 @@ export default function UsersPage() {
       <div className={styles.toolbar}>
         <h2>Quick Actions</h2>
         <div className={styles.toolbarActions}>
-          <div className={styles.search}>
-            <Search size={16} color="#64748b" />
+          <div className="app-search">
+            <Search size={16} aria-hidden="true" />
             <input
-              aria-label="Cari pengguna"
-              placeholder="Search"
+              aria-label="Search users"
+              placeholder="Search users..."
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
@@ -174,8 +338,13 @@ export default function UsersPage() {
           <button
             type="button"
             className={styles.addUserBtn}
-            disabled
-            title="Penambahan pengguna baru dikelola melalui backend"
+            disabled={!canManageUsers || state === "forbidden"}
+            title={
+              canManageUsers
+                ? "Add a new user"
+                : "Only administrators can add new users"
+            }
+            onClick={openCreateModal}
           >
             <Plus size={16} />
             Add New User
@@ -196,7 +365,7 @@ export default function UsersPage() {
               setPage(0);
             }}
           >
-            <option value="">Semua role</option>
+            <option value="">All roles</option>
             <option value="admin">Admin</option>
             <option value="operator">Operator</option>
             <option value="viewer">Viewer</option>
@@ -259,7 +428,7 @@ export default function UsersPage() {
                         minute: "2-digit",
                         second: "2-digit",
                       })
-                    : "Belum pernah aktif";
+                    : "Never active";
 
                   return (
                     <tr key={user.id}>
@@ -297,14 +466,44 @@ export default function UsersPage() {
                       </td>
                       <td className={styles.timeText}>{lastActivity}</td>
                       <td>
-                        <button
-                          type="button"
-                          className={styles.actionBtn}
-                          aria-label={`Detail ${user.username}`}
-                          onClick={() => setDetail(user)}
-                        >
-                          <Eye size={17} /> :
-                        </button>
+                        <div className={styles.actionGroup}>
+                          <button
+                            type="button"
+                            className={styles.actionBtn}
+                            aria-label={`View details for ${user.username}`}
+                            title="User details"
+                            onClick={() => setDetail(user)}
+                          >
+                            <Eye size={17} />
+                          </button>
+                          {canManageUsers && (
+                            <>
+                              <button
+                                type="button"
+                                className={styles.actionBtn}
+                                aria-label={`Edit ${user.username}`}
+                                title="Edit role, status, or reset password"
+                                onClick={() => openEditModal(user)}
+                              >
+                                <Pencil size={15} />
+                              </button>
+                              <button
+                                type="button"
+                                className={`${styles.actionBtn} ${styles.actionBtnDanger}`}
+                                aria-label={`Delete ${user.username}`}
+                                title={
+                                  currentUser?.id === user.id
+                                    ? "Cannot delete the currently signed-in account"
+                                    : "Delete user"
+                                }
+                                disabled={currentUser?.id === user.id}
+                                onClick={() => openDeleteModal(user)}
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -313,10 +512,12 @@ export default function UsersPage() {
                 <tr>
                   <td colSpan={6} className={styles.emptyMessage}>
                     {state === "loading"
-                      ? "Memuat data pengguna..."
+                      ? "Loading users..."
+                      : state === "forbidden"
+                      ? "Restricted access: User management is only available for the Admin role."
                       : state === "error"
-                      ? "Daftar pengguna tidak tersedia. Periksa koneksi backend."
-                      : "Tidak ada pengguna yang sesuai dengan pencarian."}
+                      ? "The user list is unavailable. Check the backend connection."
+                      : "No users match your search."}
                   </td>
                 </tr>
               )}
@@ -331,7 +532,7 @@ export default function UsersPage() {
               type="button"
               disabled={currentPage === 0 || showAll}
               onClick={() => setPage(currentPage - 1)}
-              aria-label="Halaman sebelumnya"
+              aria-label="Previous page"
             >
               &lt;
             </button>
@@ -352,7 +553,7 @@ export default function UsersPage() {
               type="button"
               disabled={currentPage >= pages - 1 || showAll}
               onClick={() => setPage(currentPage + 1)}
-              aria-label="Halaman berikutnya"
+              aria-label="Next page"
             >
               &gt;
             </button>
@@ -381,30 +582,250 @@ export default function UsersPage() {
       {/* User Detail Dialog */}
       {detail && (
         <div className={styles.modalOverlay} onClick={() => setDetail(null)}>
-          <div className={styles.dialogBox} onClick={(e) => e.stopPropagation()}>
+          <div
+            className={styles.dialogBox}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`User details ${detail.username}`}
+            onClick={(e) => e.stopPropagation()}
+          >
             <button
               type="button"
               className={styles.dialogClose}
               onClick={() => setDetail(null)}
-              aria-label="Tutup"
+              aria-label="Close"
             >
               <X size={18} />
             </button>
             <h3 style={{ fontSize: "17px", fontWeight: 700, margin: "0 0 12px" }}>
-              Detail Pengguna: {detail.username}
+              User details: {detail.username}
             </h3>
             <p style={{ margin: "6px 0", fontSize: "13px" }}>
               <strong>Role:</strong> {detail.role}
             </p>
             <p style={{ margin: "6px 0", fontSize: "13px" }}>
-              <strong>Status:</strong> {detail.isActive ? "Aktif" : "Nonaktif"}
+              <strong>Status:</strong> {detail.isActive ? "Active" : "Inactive"}
             </p>
             <p style={{ margin: "6px 0", fontSize: "13px" }}>
-              <strong>Dibuat:</strong>{" "}
+              <strong>Created:</strong>{" "}
               {detail.createdAt
-                ? new Date(detail.createdAt).toLocaleString("id-ID")
-                : "Belum tersedia"}
+                ? new Date(detail.createdAt).toLocaleString("en-GB")
+                : "Unavailable"}
             </p>
+          </div>
+        </div>
+      )}
+
+      {/* Create User Dialog */}
+      {createOpen && (
+        <div
+          className={styles.modalOverlay}
+          onClick={() => !submitting && setCreateOpen(false)}
+        >
+          <div
+            className={styles.dialogBox}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Add New User"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className={styles.dialogClose}
+              onClick={() => !submitting && setCreateOpen(false)}
+              aria-label="Close"
+            >
+              <X size={18} />
+            </button>
+            <h3 style={{ fontSize: "17px", fontWeight: 700, margin: "0 0 16px" }}>
+              Add New User
+            </h3>
+            <form onSubmit={handleCreateUser}>
+              <div className={styles.formGroup}>
+                <label htmlFor="create-username">Username</label>
+                <input
+                  id="create-username"
+                  type="text"
+                  required
+                  minLength={3}
+                  value={newUsername}
+                  onChange={(e) => setNewUsername(e.target.value)}
+                  placeholder="Example: operator1"
+                />
+              </div>
+              <div className={styles.formGroup}>
+                <label htmlFor="create-password">Initial Password</label>
+                <input
+                  id="create-password"
+                  type="password"
+                  required
+                  minLength={6}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Minimum 6 characters"
+                />
+              </div>
+              <div className={styles.formGroup}>
+                <label htmlFor="create-role">Role</label>
+                <select
+                  id="create-role"
+                  value={newRole}
+                  onChange={(e) => setNewRole(e.target.value as UserRole)}
+                >
+                  <option value="admin">Admin</option>
+                  <option value="operator">Operator</option>
+                  <option value="viewer">Viewer</option>
+                </select>
+              </div>
+              {formError && <p className={styles.formError}>{formError}</p>}
+              <div className={styles.dialogActions}>
+                <button
+                  type="button"
+                  className={styles.btnSecondary}
+                  disabled={submitting}
+                  onClick={() => setCreateOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className={styles.btnPrimary}
+                  disabled={submitting}
+                >
+                  {submitting ? "Saving..." : "Save User"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit User Dialog */}
+      {editingUser && (
+        <div
+          className={styles.modalOverlay}
+          onClick={() => !submitting && setEditingUser(null)}
+        >
+          <div
+            className={styles.dialogBox}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Edit User ${editingUser.username}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className={styles.dialogClose}
+              onClick={() => !submitting && setEditingUser(null)}
+              aria-label="Close"
+            >
+              <X size={18} />
+            </button>
+            <h3 style={{ fontSize: "17px", fontWeight: 700, margin: "0 0 16px" }}>
+              Edit User: {editingUser.username}
+            </h3>
+            <form onSubmit={handleUpdateUser}>
+              <div className={styles.formGroup}>
+                <label htmlFor="edit-role">Role</label>
+                <select
+                  id="edit-role"
+                  value={editRole}
+                  onChange={(e) => setEditRole(e.target.value as UserRole)}
+                >
+                  <option value="admin">Admin</option>
+                  <option value="operator">Operator</option>
+                  <option value="viewer">Viewer</option>
+                </select>
+              </div>
+              <label className={styles.checkboxRow}>
+                <input
+                  type="checkbox"
+                  checked={editActive}
+                  onChange={(e) => setEditActive(e.target.checked)}
+                />
+                <span>Active Account</span>
+              </label>
+              <div className={styles.formGroup}>
+                <label htmlFor="edit-password">Reset Password (Optional)</label>
+                <input
+                  id="edit-password"
+                  type="password"
+                  value={editPassword}
+                  onChange={(e) => setEditPassword(e.target.value)}
+                  placeholder="Leave blank to keep the current password"
+                />
+              </div>
+              {formError && <p className={styles.formError}>{formError}</p>}
+              <div className={styles.dialogActions}>
+                <button
+                  type="button"
+                  className={styles.btnSecondary}
+                  disabled={submitting}
+                  onClick={() => setEditingUser(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className={styles.btnPrimary}
+                  disabled={submitting}
+                >
+                  {submitting ? "Saving..." : "Save Changes"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete User Confirmation Dialog */}
+      {deletingUser && (
+        <div
+          className={styles.modalOverlay}
+          onClick={() => !submitting && setDeletingUser(null)}
+        >
+          <div
+            className={styles.dialogBox}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Delete User ${deletingUser.username}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className={styles.dialogClose}
+              onClick={() => !submitting && setDeletingUser(null)}
+              aria-label="Close"
+            >
+              <X size={18} />
+            </button>
+            <h3 style={{ fontSize: "17px", fontWeight: 700, margin: "0 0 10px" }}>
+              Delete User
+            </h3>
+            <p style={{ margin: "0 0 14px", fontSize: "13px", color: "#475569" }}>
+              Are you sure you want to delete account{" "}
+              <strong>{deletingUser.username}</strong> ({deletingUser.role})?
+              This action cannot be undone.
+            </p>
+            {formError && <p className={styles.formError}>{formError}</p>}
+            <div className={styles.dialogActions}>
+              <button
+                type="button"
+                className={styles.btnSecondary}
+                disabled={submitting}
+                onClick={() => setDeletingUser(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className={styles.btnDanger}
+                disabled={submitting}
+                onClick={handleDeleteUser}
+              >
+                {submitting ? "Deleting..." : "Delete Account"}
+              </button>
+            </div>
           </div>
         </div>
       )}

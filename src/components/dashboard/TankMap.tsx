@@ -6,11 +6,9 @@ import 'leaflet/dist/leaflet.css';
 import { LuMaximize as Maximize, LuMinimize as Minimize, LuX as X } from "react-icons/lu";
 import type { Tank } from '@/types';
 import { getTankStatus } from '@/lib/dashboard';
+import { VOKASI_LOCATIONS } from '@/lib/vokasiLocations';
 import { TankDetails, statusLabels } from './TankLevel';
 import styles from './TankDashboard.module.css';
-
-// Titik tengah atap RSA UGM sesuai permintaan pengguna
-const center: [number, number] = [-7.743049516506874, 110.35034767567262];
 
 const colors: Record<string, string> = {
   NORMAL: '#16a34a',
@@ -18,22 +16,6 @@ const colors: Record<string, string> = {
   CRITICAL: '#e4002b',
   UNKNOWN: '#64748b',
 };
-
-function coordinates(tank: Tank): [number, number] | null {
-  if (
-    tank.latitude == null ||
-    tank.longitude == null ||
-    String(tank.latitude).trim() === '' ||
-    String(tank.longitude).trim() === ''
-  ) {
-    return null;
-  }
-  const lat = Number(tank.latitude);
-  const lng = Number(tank.longitude);
-  return Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180
-    ? [lat, lng]
-    : null;
-}
 
 export function TankMap({
   tanks,
@@ -55,23 +37,30 @@ export function TankMap({
   const [selected, setSelected] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
 
-  const visible = useMemo(
-    () =>
-      tanks.filter(
-        tank =>
-          (status === 'ALL' || (getTankStatus(tank) ?? 'UNKNOWN') === status) &&
-          (area === 'ALL' || tank.id === area)
-      ),
-    [tanks, status, area]
-  );
+  const mapLocations = useMemo(() => tanks.flatMap(tank => {
+    const latitude = tank.latitude == null || String(tank.latitude).trim() === '' ? NaN : Number(tank.latitude);
+    const longitude = tank.longitude == null || String(tank.longitude).trim() === '' ? NaN : Number(tank.longitude);
+    const valid = Number.isFinite(latitude) && Math.abs(latitude) <= 90 && Number.isFinite(longitude) && Math.abs(longitude) <= 180;
+    if (!valid) return [];
+    const position: [number, number] = [latitude, longitude];
+    return [{ id: tank.id, name: tank.name, position, coordinateLabel: `${latitude}, ${longitude}`, tank, tankStatus: getTankStatus(tank) ?? 'UNKNOWN' }];
+  }), [tanks]);
+  const visible = useMemo(() => mapLocations.filter(location =>
+    (status === 'ALL' || location.tankStatus === status) &&
+    (area === 'ALL' || location.id === area)
+  ), [mapLocations, status, area]);
 
-  const current = visible.find(tank => tank.id === selected);
+  const current = visible.find(location => location.id === selected);
+  const currentTank = current?.tank;
+  const currentDisplayTank = currentTank ?? null;
 
   useEffect(() => {
     let cancelled = false;
     void import('leaflet').then(L => {
       if (cancelled || !mapElement.current) return;
-      const instance = L.map(mapElement.current, { maxZoom: 20 }).setView(center, 19);
+      const instance = L.map(mapElement.current, { maxZoom: 20 });
+      const { latitude, longitude } = VOKASI_LOCATIONS[0];
+      instance.setView([latitude, longitude], 17);
       L.tileLayer(
         'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
         {
@@ -98,22 +87,23 @@ export function TankMap({
     void import('leaflet').then(L => {
       if (cancelled || !markers.current) return;
       markers.current.clearLayers();
-      for (const tank of visible) {
-        const actual = coordinates(tank);
-        const position = actual ?? center;
-        const color = colors[getTankStatus(tank) ?? 'UNKNOWN'];
+      for (const location of visible) {
+        const color = colors[location.tankStatus];
         const icon = L.divIcon({
           className: '',
           iconSize: [32, 40],
           iconAnchor: [16, 39],
-          html: `<svg width="32" height="40" viewBox="0 0 32 40" aria-hidden="true"><path d="M16 39C12 33 2 24 2 16a14 14 0 0 1 28 0c0 8-10 17-14 23Z" fill="${color}" stroke="white" stroke-width="2" ${actual ? '' : 'stroke-dasharray="3 2"'}/><circle cx="16" cy="16" r="5" fill="white"/></svg>`,
+          html: `<svg width="32" height="40" viewBox="0 0 32 40" aria-hidden="true"><path d="M16 39C12 33 2 24 2 16a14 14 0 0 1 28 0c0 8-10 17-14 23Z" fill="${color}" stroke="white" stroke-width="2" ${location.tank ? '' : 'stroke-dasharray="3 2"'}/><circle cx="16" cy="16" r="5" fill="white"/></svg>`,
         });
-        L.marker(position, {
+        const tooltip = document.createElement('span');
+        tooltip.textContent = location.name;
+        L.marker(location.position, {
           icon,
-          title: tank.name,
+          title: location.name,
           keyboard: true,
         })
-          .on('click', () => setSelected(tank.id))
+          .on('click', () => setSelected(location.id))
+          .bindTooltip(tooltip, { permanent: true, direction: 'top', offset: [0, -38] })
           .addTo(markers.current);
       }
     });
@@ -121,6 +111,12 @@ export function TankMap({
       cancelled = true;
     };
   }, [ready, visible]);
+
+  useEffect(() => {
+    if (ready && map.current && mapLocations.length) {
+      map.current.fitBounds(mapLocations.map(location => location.position), { padding: [32, 32], maxZoom: 19 });
+    }
+  }, [ready, mapLocations]);
 
   useEffect(() => {
     map.current?.invalidateSize();
@@ -164,9 +160,9 @@ export function TankMap({
             }}
           >
             <option value="ALL">All Areas</option>
-            {tanks.map(tank => (
-              <option key={tank.id} value={tank.id}>
-                {tank.name}
+            {mapLocations.map(location => (
+              <option key={location.id} value={location.id}>
+                {location.name}
               </option>
             ))}
           </select>
@@ -181,34 +177,35 @@ export function TankMap({
       </header>
 
       <div className={styles.mapFrame}>
-        <div ref={mapElement} className={styles.satelliteMap} aria-label="Peta satelit RSA UGM" />
+        <div ref={mapElement} className={styles.satelliteMap} aria-label="UGM Vocational School satellite map" />
 
         {current && (
           <div
             className={styles.mapPopup}
             role="region"
-            aria-label={`Ringkasan ${current.name}`}
+            aria-label={`Summary for ${current.name}`}
           >
             <button
               type="button"
               className={styles.popupCloseButton}
-              aria-label="Tutup detail tangki"
+              aria-label="Close tank details"
               onClick={() => setSelected(null)}
             >
               <X size={15} />
             </button>
 
-            <TankDetails tank={current} showSignal={false} />
+            {currentDisplayTank ? <TankDetails tank={currentDisplayTank} showSignal={false} /> : <div className={styles.detailHeading}><div><h3>{current.name}</h3><p>Tank data is not available for this location.</p></div></div>}
+            <p className={styles.helper}>Coordinates: {current.coordinateLabel}</p>
 
-            <footer className={styles.popupFooter}>
+            {currentDisplayTank && <footer className={styles.popupFooter}>
               <button
                 type="button"
                 className={styles.popupDetailButton}
-                onClick={() => onDetail(current)}
+                onClick={() => onDetail(currentDisplayTank)}
               >
                 View details
               </button>
-            </footer>
+            </footer>}
           </div>
         )}
       </div>
@@ -217,17 +214,17 @@ export function TankMap({
         {Object.entries(statusLabels).map(([value, label]) => (
           <span key={value} data-status={value}>
             <i />
-            {label} ({visible.filter(tank => (getTankStatus(tank) ?? 'UNKNOWN') === value).length})
+            {label} ({visible.filter(location => location.tankStatus === value).length})
           </span>
         ))}
       </div>
       {(loading || unavailable || !visible.length) && (
         <p className={styles.helper}>
           {loading
-            ? 'Memuat lokasi tangki...'
+            ? 'Loading tank data...'
             : unavailable
-            ? 'Data tangki saat ini tidak tersedia.'
-            : 'Tidak ada tangki yang sesuai dengan filter yang dipilih.'}
+            ? 'Tank data is currently unavailable.'
+            : 'No locations match the selected filters.'}
         </p>
       )}
     </section>

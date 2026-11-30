@@ -32,18 +32,18 @@ export default function DashboardRouteLayout({ children }: { children: ReactNode
   useRealtimeSocket();
 
   return (
-    <div className="flex h-screen w-full bg-slate-50 overflow-hidden">
+    <div lang="en" className="flex h-[100dvh] w-full bg-slate-50 overflow-hidden">
       {/* Sidebar Navigasi */}
       <Sidebar />
 
       {/* Konten Utama */}
-      <div className="flex-1 min-w-0 flex flex-col h-screen overflow-hidden">
+      <div className="flex-1 min-w-0 flex flex-col h-[100dvh] overflow-hidden">
         {/* Dynamic Content Viewport */}
         <main
           className={
             isOverview
-              ? 'flex-1 overflow-auto bg-white px-4 pb-8 md:pl-[15px] md:pr-[34px]'
-              : 'flex-1 overflow-auto bg-[#ecf4f9] px-4 pb-8 md:pl-[15px] md:pr-[34px] pt-4'
+              ? 'flex-1 overflow-auto bg-white dashboard-viewport pb-8'
+              : 'flex-1 overflow-auto bg-[#ecf4f9] dashboard-viewport pb-8 pt-4'
           }
         >
           {isLoading ? (

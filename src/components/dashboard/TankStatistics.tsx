@@ -8,10 +8,6 @@ import { getTankStatus } from '@/lib/dashboard';
 import { numeric, readingTime } from './TankLevel';
 import styles from './TankDashboard.module.css';
 
-export const referenceTanks: Tank[] = ['A', 'B'].map(name => ({
-  id: `reference-${name}`, name: `Tank ${name}`, location: 'Location unconfirmed',
-  capacityLiters: '', minThresholdPercent: '', maxThresholdPercent: '',
-}));
 const categories: Record<string, { label: string; color: string; icon: string; range: string }> = {
   NORMAL: { label: 'Normal', color: '#52c93f', icon: 'stat-normal', range: '>60%' },
   WARNING: { label: 'Warning', color: '#fecb28', icon: 'stat-warning', range: '30%-60%' },
@@ -29,7 +25,7 @@ function TankFill({ tank, unavailable, loading, onDetail }: { tank: Tank; unavai
 
   return <article className={styles.statTank}>
     <button className={styles.statTankName} onClick={onDetail} disabled={unavailable || loading}>{tank.name}</button>
-    <div className={styles.donut} style={{ background }} role="img" aria-label={`${tank.name}: ${level == null ? status : `isi ${percentage}, ${status}`}`}>
+    <div className={styles.donut} style={{ background }} role="img" aria-label={`${tank.name}: ${level == null ? status : `${percentage} full, ${status}`}`}>
       <span><strong>{percentage}</strong><small style={{ color: category?.color }}>{status}</small></span>
     </div>
     <dl className={styles.statLegend}>{Object.values(categories).map(item => <div key={item.label}>
@@ -42,16 +38,17 @@ function TankFill({ tank, unavailable, loading, onDetail }: { tank: Tank; unavai
 export function TankStatistics({ tanks, loading, unavailable, onDetail, onRefresh }: { tanks: Tank[]; loading: boolean; unavailable: boolean; onDetail: (tank: Tank) => void; onRefresh: () => void }) {
   const [page, setPage] = useState(0);
   const [explain, setExplain] = useState(false);
-  const list = unavailable || loading ? referenceTanks : tanks;
-  const currentPage = Math.min(page, Math.max(0, Math.ceil(list.length / 2) - 1));
+  const list = unavailable ? [] : tanks;
+  const pageSize = 2;
+  const pageCount = Math.ceil(list.length / pageSize);
+  const currentPage = Math.min(page, Math.max(0, pageCount - 1));
 
   return <section id="dashboard-tank-list" className={`${styles.panel} ${styles.statistics}`} aria-label="Tank fill percentage" aria-busy={loading}>
     <header className={styles.panelHeader}><h2>Tank Fill Levels</h2><button className={styles.detailLink} onClick={() => setExplain(!explain)} aria-expanded={explain}>View details</button></header>
     <div className={styles.statTabs}><span className={styles.statHint}>Latest water level</span><button aria-label="Refresh water levels" disabled={loading} onClick={onRefresh}><RefreshCw size={16} /></button></div>
-    <div className={styles.statGrid}>{list.slice(currentPage * 2, currentPage * 2 + 2).map(tank => <TankFill key={tank.id} tank={tank} unavailable={unavailable} loading={loading} onDetail={() => onDetail(tank)} />)}</div>
-    {!list.length && <p className={styles.helper}>No tanks match the selected filters.</p>}
-    {list.length > 2 && <div className={styles.statPagination}><button disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Previous</button><span>{currentPage + 1} / {Math.ceil(list.length / 2)}</span><button disabled={(currentPage + 1) * 2 >= list.length} onClick={() => setPage(currentPage + 1)}>Next</button></div>}
+    <div className={styles.statGrid}>{list.slice(currentPage * pageSize, currentPage * pageSize + pageSize).map(tank => <TankFill key={tank.id} tank={tank} unavailable={unavailable} loading={loading} onDetail={() => onDetail(tank)} />)}</div>
+    {!list.length && <p className={styles.helper}>{loading ? 'Loading tanks...' : unavailable ? 'Tank data is unavailable.' : 'No tanks match the selected filters.'}</p>}
+    {pageCount > 1 && <nav className={styles.statPagination} aria-label="Tank level pages"><button type="button" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Previous</button><span aria-live="polite" aria-label={`Page ${currentPage + 1} of ${pageCount}`}>{currentPage + 1}/{pageCount}</span><button type="button" disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}>Next</button></nav>}
     {explain && <p className={styles.helper}>The arc shows the latest tank fill percentage: Normal &gt;60% (green), Warning 30-60% (yellow), and Critical &lt;30% (red). Gray indicates remaining capacity. Click a tank name for details.</p>}
-    {unavailable && <p className={styles.helper}>Water level data is unavailable. Tanks A/B are temporary placeholders.</p>}
   </section>;
 }
